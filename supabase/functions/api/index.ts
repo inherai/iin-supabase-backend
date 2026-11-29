@@ -43,6 +43,7 @@ import emailPreferencesRoute from './routes/email-preferences.ts'
 import emailUnsubscribeRoute from './routes/email-unsubscribe.ts'
 import emailWebhookRoute from './routes/email-webhook.ts'
 import lifecycleEmailsRoute from './routes/lifecycle-emails.ts'
+import translateRoute from './routes/translate.ts'
 
 //const app = new Hono()
 // מגדירים שהכל יושב תחת /api
@@ -107,6 +108,7 @@ app.route('/email-preferences', emailPreferencesRoute)
 app.route('/email-unsubscribe', emailUnsubscribeRoute)
 app.route('/email-webhook', emailWebhookRoute)
 app.route('/lifecycle-emails', lifecycleEmailsRoute)
+app.route('/translate', translateRoute)
 // בדיקה שהכל חי
 app.get('/', (c) => c.text('Inerai API is running 🚀'))
 
