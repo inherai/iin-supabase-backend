@@ -38,12 +38,21 @@ async function hashOf(text: string): Promise<string> {
   return Array.from(new Uint8Array(bytes)).map((b) => b.toString(16).padStart(2, '0')).join('')
 }
 
-/** The main language of a text: more Hebrew letters than Latin ones → Hebrew. */
-function languageOf(text: string): Lang {
-  const plain = text.replace(/<[^>]+>/g, ' ')
+// Links and addresses are Latin letters nobody needs translated, so they never count.
+const NOT_TEXT = /(?:https?:\/\/|www\.)\S+|\S+@\S+\.\S+/g
+const MIN_LETTERS = 15
+
+/**
+ * The language to translate FROM for a reader of `target`, or null when she can read it as it is.
+ * A reader of English needs any real amount of Hebrew translated, even in a mostly English post;
+ * a reader of Hebrew only a mostly English text. Same rule as the client (translationService.ts).
+ */
+function translationSource(text: string, target: Lang): Lang | null {
+  const plain = text.replace(/<[^>]+>/g, ' ').replace(/&[a-z#0-9]+;/gi, ' ').replace(NOT_TEXT, ' ')
   const he = (plain.match(/[֐-׿]/g) || []).length
   const latin = (plain.match(/[A-Za-z]/g) || []).length
-  return he > latin ? 'he' : 'en'
+  if (target === 'en') return he >= MIN_LETTERS ? 'he' : null
+  return latin >= MIN_LETTERS && latin > he ? 'en' : null
 }
 
 function takeQuota(userId: string, n: number): number {
@@ -55,7 +64,7 @@ function takeQuota(userId: string, n: number): number {
   return allowed
 }
 
-async function translateOne(src: Source, target: Lang): Promise<Translation | null> {
+async function translateOne(src: Source, target: Lang, sourceLang: Lang): Promise<Translation | null> {
   try {
     const openai = new OpenAI({ apiKey: Deno.env.get('TEST_OPENAI_API_KEY') })
     const res = await openai.chat.completions.create({
@@ -67,6 +76,7 @@ async function translateOne(src: Source, target: Lang): Promise<Translation | nu
             `Translate a post from a professional community into natural ${LANG_NAME[target]}. ` +
             'The body is HTML: keep every tag and attribute exactly as it is (links, mentions, line breaks) and translate only the text between them. ' +
             'Do not translate people\'s names, company names, technology names or URLs. Keep emoji. Do not add anything. ' +
+            `Posts often mix both languages: any part already in ${LANG_NAME[target]} stays word for word — do not rephrase or correct it; translate only the other parts. ` +
             'Return JSON: {"title": string, "body": string}. "title" is "" when the input title is empty.',
         },
         { role: 'user', content: JSON.stringify({ title: src.title.slice(0, 500), body: src.body.slice(0, MAX_CHARS) }) },
@@ -78,7 +88,7 @@ async function translateOne(src: Source, target: Lang): Promise<Translation | nu
     const body = typeof out.body === 'string' ? out.body.trim() : ''
     if (!body) return null
     const title = typeof out.title === 'string' && out.title.trim() ? out.title.trim() : null
-    return { title, body, source_lang: languageOf(src.title + ' ' + src.body) }
+    return { title, body, source_lang: sourceLang }
   } catch (e) {
     console.error('[translate]', (e as Error)?.message)
     return null
@@ -137,8 +147,10 @@ app.post('/', async (c) => {
     const sources = await loadSources(supabase, user, items)
     const translations: Record<string, Translation> = {}
 
-    // Already in the target language: nothing to translate (the client shouldn't ask, but may).
-    const needed = sources.filter((s) => languageOf(s.title + ' ' + s.body) !== target)
+    // Nothing she can't read: nothing to translate (the client shouldn't ask, but may).
+    const needed = sources
+      .map((s) => ({ ...s, from: translationSource(s.title + ' ' + s.body, target) }))
+      .filter((s): s is Source & { from: Lang } => s.from !== null)
     if (!needed.length) return c.json({ translations })
 
     const hashes = await Promise.all(needed.map((s) => hashOf(`${s.title}\n${s.body}`)))
@@ -149,7 +161,7 @@ app.post('/', async (c) => {
       .in('content_hash', hashes)
     const cached = new Map((cachedRows || []).map((r: any) => [`${r.kind}:${r.source_id}:${r.content_hash}`, r]))
 
-    const misses: { src: Source; hash: string }[] = []
+    const misses: { src: Source & { from: Lang }; hash: string }[] = []
     needed.forEach((s, i) => {
       const hit = cached.get(`${s.kind}:${s.id}:${hashes[i]}`)
       if (hit) translations[`${s.kind}:${s.id}`] = { title: hit.title, body: hit.body, source_lang: hit.source_lang }
@@ -157,7 +169,7 @@ app.post('/', async (c) => {
     })
 
     const allowed = misses.slice(0, takeQuota(user.id, misses.length))
-    const made = await Promise.all(allowed.map((m) => translateOne(m.src, target)))
+    const made = await Promise.all(allowed.map((m) => translateOne(m.src, target, m.src.from)))
     const rows: any[] = []
     made.forEach((t, i) => {
       if (!t) return
