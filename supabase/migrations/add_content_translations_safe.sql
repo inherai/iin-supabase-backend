@@ -39,12 +39,17 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN
-  IF TG_OP = 'UPDATE' AND TG_TABLE_NAME = 'posts'
-     AND NEW.message IS NOT DISTINCT FROM OLD.message AND NEW.subject IS NOT DISTINCT FROM OLD.subject THEN
-    RETURN NEW;
-  END IF;
-  IF TG_OP = 'UPDATE' AND TG_TABLE_NAME = 'comments' AND NEW.message IS NOT DISTINCT FROM OLD.message THEN
-    RETURN NEW;
+  -- an update that didn't change the text keeps its translations
+  -- (nested IFs: PL/pgSQL resolves every field of an expression up front, so NEW.subject must
+  --  never appear in an expression that runs for comments — see fix_content_translations_trigger_safe.sql)
+  IF TG_OP = 'UPDATE' THEN
+    IF TG_TABLE_NAME = 'posts' THEN
+      IF NEW.message IS NOT DISTINCT FROM OLD.message AND NEW.subject IS NOT DISTINCT FROM OLD.subject THEN
+        RETURN NEW;
+      END IF;
+    ELSIF NEW.message IS NOT DISTINCT FROM OLD.message THEN
+      RETURN NEW;
+    END IF;
   END IF;
   DELETE FROM public.content_translations
    WHERE kind = CASE TG_TABLE_NAME WHEN 'posts' THEN 'post' ELSE 'comment' END

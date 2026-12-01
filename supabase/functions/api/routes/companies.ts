@@ -451,15 +451,24 @@ app.get('/:id/post-ids', async (c) => {
 })
 
 // POST /api/companies/:id/job-views/:jobId — she opened one of the page's jobs.
-// Always answers 204: whether the look was counted is none of the viewer's concern.
+// :jobId is the job's public id (open_position.job_id), the one the jobs board uses; the view
+// is stored under open_position.id. Always answers 204: whether the look was counted is none of
+// the viewer's concern.
 app.post('/:id/job-views/:jobId', async (c) => {
   const user = c.get('user')
   if (!user) return c.json({ error: 'Unauthorized' }, 401)
   const companyId = parseCompanyId(c.req.param('id'))
-  const jobId = Number(c.req.param('jobId'))
-  if (companyId === null || !Number.isSafeInteger(jobId) || jobId <= 0) return c.json({ error: 'Invalid id' }, 400)
+  const publicJobId = c.req.param('jobId')
+  if (companyId === null || !/^\d{1,18}$/.test(publicJobId)) return c.json({ error: 'Invalid id' }, 400)
+  if (user.app_metadata?.is_admin === true) return c.body(null, 204)
 
-  if (user.app_metadata?.is_admin !== true) await recordCompanyView(c.get('supabase'), user.id, companyId, jobId)
+  const supabase = c.get('supabase')
+  const [{ data: job }, role] = await Promise.all([
+    supabase.from('open_position').select('id').eq('job_id', publicJobId).eq('company_id', companyId).maybeSingle(),
+    getCompanyRole(supabase, user.id, companyId),
+  ])
+  // not one of this page's jobs, or her own page (its managers aren't counted)
+  if (job && !role) await recordCompanyView(supabase, user.id, companyId, job.id)
   return c.body(null, 204)
 })
 

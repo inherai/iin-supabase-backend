@@ -3285,7 +3285,8 @@ app.post('/:id/report', async (c) => {
     reason,
   })
 
-  if (error) return c.json({ error: error.message }, 500)
+  // 23505 = she already reported this post (post_reports_unique_per_user): the report stands
+  if (error && error.code !== '23505') return c.json({ error: error.message }, 500)
 
   return c.json({ success: true })
 })
