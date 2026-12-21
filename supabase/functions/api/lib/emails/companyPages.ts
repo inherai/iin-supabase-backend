@@ -4,6 +4,8 @@
 //   company_claim_new — to the Duallin team (EMAIL_ALERT_TO), whenever a request arrives.
 //   company_job_new — to the Duallin team, whenever a company publishes a job (it is already
 //        on the board; the team can take it down).
+//   company_promotion_new — to the Duallin team, whenever a page asks to promote a post or a job
+//        (nothing is shown before the team approves it).
 //   company_job_applications — to a page's owners / recruiters: new applications are waiting.
 //        A background job (no signed-in member), so it reads with the service role like every
 //        other e-mail job. The e-mail carries no candidate details — only how many, and a link.
@@ -167,6 +169,57 @@ export function sendNewJobAlert(a: NewJobAlert): Promise<SendResult> {
     refKey: `job:${a.jobRowId}`,
     subject: `משרה חדשה מחברה: ${a.title} (${a.companyName})`,
     html: () => renderNewJobAlert(a),
+    immediate: true,
+  })
+}
+
+// ───────────────────────── to the Duallin team: a page asks to promote something ─────────────────────────
+
+export interface NewPromotionAlert {
+  promotionId: number
+  companyName: string
+  requesterName: string
+  /** 'post' (the feed) or 'job' (the jobs board) */
+  targetType: 'post' | 'job'
+  /** The post's first words or the job's title. */
+  targetLabel: string
+  reachGoal: number
+  days: number
+  reminderAfterDays: number | null
+  note: string | null
+}
+
+export function renderNewPromotionAlert(a: NewPromotionAlert): string {
+  const row = (label: string, value: string) =>
+    `<tr><td style="padding:3px 0;color:#6b5a78;font-size:13px;white-space:nowrap;vertical-align:top;">${label}</td><td style="padding:3px 10px;font-size:14px;" dir="auto">${value}</td></tr>`
+  const body =
+    heading(a.targetType === 'post' ? 'בקשה לקדם פוסט' : 'בקשה לקדם משרה') +
+    `<table role="presentation" cellpadding="0" cellspacing="0" dir="rtl" style="margin:6px 0 14px;font-family:Arial,sans-serif;">` +
+    row('דף', esc(a.companyName)) +
+    row('מבקשת', esc(a.requesterName)) +
+    row(a.targetType === 'post' ? 'פוסט' : 'משרה', esc(a.targetLabel)) +
+    row('להגיע אל', `${a.reachGoal} חברות`) +
+    row('משך', `${a.days} ימים`) +
+    row('תזכורת', a.reminderAfterDays ? `פעם אחת, אחרי ${a.reminderAfterDays} ימים` : 'לא') +
+    (a.note?.trim() ? row('הערה', esc(a.note.trim())) : '') +
+    `</table>` +
+    paragraph('שום דבר לא מוצג לפני שתאשרו את הבקשה.') +
+    button({ he: 'לתור הקידומים', en: 'Open the queue' }, `${APP_URL()}/dualldmin/promotions`)
+  return renderLayout({
+    preheader: { he: `בקשת קידום: ${esc(a.companyName)}`, en: `Promotion request: ${esc(a.companyName)}` },
+    body,
+    reason: { he: 'התראה פנימית לצוות דואולין.', en: 'Internal alert for the duallin team.' },
+  })
+}
+
+export function sendNewPromotionAlert(a: NewPromotionAlert): Promise<SendResult> {
+  return sendEmail({
+    kind: 'company_promotion_new',
+    category: 'team',
+    to: TEAM_EMAIL(),
+    refKey: `promotion:${a.promotionId}`,
+    subject: `בקשת קידום מ־${a.companyName}`,
+    html: () => renderNewPromotionAlert(a),
     immediate: true,
   })
 }

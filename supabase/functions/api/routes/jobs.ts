@@ -15,6 +15,14 @@ const allowedCategories = new Set(['Development', 'QA', 'Data', 'Management', 'P
 // Keep jobs with a missing apply link: only URLs matching isLinkedInUrl semantics are excluded.
 const VISIBLE_JOBS_FILTER =
   'company_id.not.is.null,apply_link.is.null,apply_link.not.ilike.%linkedin.com%'
+
+// A suspended page's jobs leave the board (and can't be opened) until Duallin brings it back.
+// Returns the extra or-filter, or null when no page is suspended (the usual case).
+async function notSuspendedFilter(client: any): Promise<string | null> {
+  const { data } = await client.from('companies').select('id').eq('page_status', 'suspended')
+  const ids = (data || []).map((row: { id: number }) => row.id)
+  return ids.length ? `company_id.is.null,company_id.not.in.(${ids.join(',')})` : null
+}
 const ALLOWED_LOCATION_REGIONS = new Set([
   'center',
   'sharon',
@@ -27,7 +35,7 @@ const ALLOWED_LOCATION_REGIONS = new Set([
 const numericStrings = (from: number, to: number): string[] =>
   Array.from({ length: to - from + 1 }, (_, i) => String(from + i))
 
-const SENIORITY_LEVEL_MAP: Record<string, string[]> = {
+export const SENIORITY_LEVEL_MAP: Record<string, string[]> = {
   Internship: ['Internship', '0'],
   Junior: ['Junior', 'Entry level', 'Associate', ...numericStrings(0, 2)],
   Mid: ['Mid', 'Associate', 'Mid-Senior level', ...numericStrings(2, 4)],
@@ -102,16 +110,18 @@ app.get('/', async (c) => {
 
     let result
     let totalCount = 0
+    const notSuspended = await notSuspendedFilter(supabaseClient)
 
     if (id) {
         // --- תרחיש א': שליפת משרה בודדת ---
-        const { data, error } = await supabaseClient
+        let single = supabaseClient
             .from('open_position')
             .select('*, companies:company_id(id, name, logo, website, linkedin_url)')
             .eq('job_id', id)
             .eq('status', 'open')
             .or(VISIBLE_JOBS_FILTER)
-            .maybeSingle();
+        if (notSuspended) single = single.or(notSuspended)
+        const { data, error } = await single.maybeSingle();
         
         if (error) throw error;
 
@@ -197,6 +207,7 @@ app.get('/', async (c) => {
         .eq('status', 'open')
         .or(VISIBLE_JOBS_FILTER)
         .order('created_at', { ascending: false })
+      if (notSuspended) query = query.or(notSuspended)
 
       if (textSearch) {
         query = query.textSearch('fts_tokens', textSearch, {

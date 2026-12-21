@@ -8,6 +8,8 @@ import { loadPreferences, savePreference } from './email-preferences.ts';
 import { canSendEmail, normalizeEmail } from '../lib/emailPrefs.ts';
 import { clearDeclinesForUser } from './_connectionDeclines.ts';
 import { sendClaimDecision } from '../lib/emails/companyPages.ts';
+import adminPromotionsRoute from './admin_promotions.ts';
+import adminPlansRoute from './admin_plans.ts';
 
 const app = new Hono();
 
@@ -28,6 +30,10 @@ app.use("*", async (c, next) => {
   }
   await next();
 });
+
+// Sponsored promotion and plans have their own files; the guard above covers them.
+app.route("/promotions", adminPromotionsRoute);
+app.route("/plans", adminPlansRoute);
 
 // ==================== DASHBOARD ====================
 
@@ -1389,7 +1395,7 @@ app.get("/companies", async (c) => {
 
   let query = db
     .from("companies")
-    .select("id,name,active,description,universal_name,website,phone,logo,tagline,locations,industries,specialities,employee_count_range,founded_on,created_at,employees,owner_uuid", { count: "exact" });
+    .select("id,name,active,description,universal_name,website,phone,logo,tagline,locations,industries,specialities,employee_count_range,founded_on,created_at,employees,slug,page_status", { count: "exact" });
 
   if (search) query = query.ilike("name", `%${search}%`);
   if (active === "true") query = query.eq("active", true);
@@ -1404,18 +1410,19 @@ app.get("/companies", async (c) => {
 
   if (error) return c.json({ error: error.message }, 500);
 
-  // Resolve owner_uuid → owner_email for companies that have an owner
-  const ownerUuids = [...new Set((companies || []).map((c: any) => c.owner_uuid).filter(Boolean))] as string[];
-  const ownerEmailMap = new Map<string, string>();
-  for (const uuid of ownerUuids) {
-    const { data: email } = await db.rpc('get_user_email_by_uuid', { p_uuid: uuid });
-    if (email) ownerEmailMap.set(uuid, email);
+  // How many people manage each page — read in the admin's own session (company_admins lets
+  // Duallin admins see every page's managers).
+  const ids = (companies || []).map((company: any) => company.id);
+  const managers = new Map<number, number>();
+  if (ids.length) {
+    const { data: rows } = await c.get("supabase").from("company_admins").select("company_id").in("company_id", ids);
+    for (const row of rows || []) managers.set(row.company_id, (managers.get(row.company_id) ?? 0) + 1);
   }
 
   const enriched = (companies || []).map((company: any) => ({
     ...company,
     employees_count: Array.isArray(company.employees) ? company.employees.filter(Boolean).length : 0,
-    owner_email: company.owner_uuid ? (ownerEmailMap.get(company.owner_uuid) ?? null) : null,
+    managers_count: managers.get(company.id) ?? 0,
   }));
 
   return c.json({
@@ -1446,14 +1453,8 @@ app.post("/companies", async (c) => {
 
   if (!body.name) return c.json({ error: "name is required" }, 400);
 
-  const { id, created_at, owner_email, ...insertData } = body;
-
-  // Resolve owner_email → owner_uuid
-  if (owner_email) {
-    const { data: resolvedUuid, error: rpcError } = await db.rpc('get_uuid_by_email', { p_email: owner_email.trim() });
-    if (rpcError || !resolvedUuid) return c.json({ error: `User not found for email: ${owner_email}` }, 404);
-    insertData.owner_uuid = resolvedUuid;
-  }
+  // A page's managers are set on the page itself (/company/:slug/admin), never from here.
+  const { id, created_at, owner_email, owner_uuid, page_status, ...insertData } = body;
 
   const { data, error } = await db
     .from("companies")
@@ -1471,18 +1472,8 @@ app.put("/companies/:id", async (c) => {
   const companyId = parseInt(c.req.param("id"));
   const body = await c.req.json().catch(() => ({}));
 
-  const { id, created_at, owner_email, ...updates } = body;
-
-  // Resolve owner_email → owner_uuid via RPC (queries auth.users directly, includes anonymous users)
-  if (owner_email !== undefined) {
-    if (!owner_email) {
-      updates.owner_uuid = null;
-    } else {
-      const { data: resolvedUuid, error: rpcError } = await db.rpc('get_uuid_by_email', { p_email: owner_email.trim() });
-      if (rpcError || !resolvedUuid) return c.json({ error: `User not found for email: ${owner_email}` }, 404);
-      updates.owner_uuid = resolvedUuid;
-    }
-  }
+  // Managers are set on the page itself, and the status only through /page-status below.
+  const { id, created_at, owner_email, owner_uuid, page_status, ...updates } = body;
 
   // Saved in the admin's own session, through admin_update_company() (add_company_pages_core_safe.sql).
   // A managed page ignores updates that come with no signed-in person — which is what the
@@ -1496,6 +1487,34 @@ app.put("/companies/:id", async (c) => {
   if (!data) return c.json({ error: "Company not found" }, 404);
 
   return c.json(data);
+});
+
+// Suspend a page, or bring it back: { suspended: boolean }. A suspended page is shown only to
+// its managers and Duallin admins, nobody can act as it, and its jobs leave the board.
+// Brought back, it is managed again if it still has an owner. The change is written to the
+// page's history by the database (add_company_suspend_audit_safe.sql).
+app.post("/companies/:id/page-status", async (c) => {
+  const supabase = c.get("supabase");
+  const companyId = parseInt(c.req.param("id"));
+  if (!Number.isInteger(companyId)) return c.json({ error: "Invalid company id" }, 400);
+  const body = await c.req.json().catch(() => ({}));
+  if (typeof body.suspended !== "boolean") return c.json({ error: "suspended must be true or false" }, 400);
+
+  let status = "suspended";
+  if (!body.suspended) {
+    const { count } = await supabase.from("company_admins")
+      .select("user_id", { count: "exact", head: true })
+      .eq("company_id", companyId).eq("role", "owner");
+    status = (count ?? 0) > 0 ? "claimed" : "unclaimed";
+  }
+
+  const { data, error } = await supabase.rpc("admin_update_company", {
+    p_company_id: companyId,
+    p_updates: { page_status: status },
+  });
+  if (error) return c.json({ error: error.message }, 400);
+  if (!data) return c.json({ error: "Company not found" }, 404);
+  return c.json({ id: companyId, page_status: data.page_status });
 });
 
 // ==================== COMPANY PAGES: claims & reports ====================
