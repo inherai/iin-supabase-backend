@@ -31,6 +31,7 @@ import adminRoute from './routes/admin.ts'
 import companyInsightsRoute from './routes/company-insights.ts'
 import companyJobsRoute from './routes/company_jobs.ts'
 import promotionsRoute from './routes/promotions.ts'
+import profileImportRoute from './routes/profile-import.ts'
 import talentRoute from './routes/talent.ts'
 import profileAccessRequestRoute from './routes/profile-access-request.ts'
 import linkPreviewRoute from './routes/link-preview.ts'
@@ -97,6 +98,7 @@ app.route('/admin', adminRoute)
 app.route('/company-insights', companyInsightsRoute)
 app.route('/company-jobs', companyJobsRoute)
 app.route('/promotions', promotionsRoute)
+app.route('/profile-import', profileImportRoute)
 app.route('/talent', talentRoute)
 app.route('/profile-access-request', profileAccessRequestRoute)
 app.route('/link-preview', linkPreviewRoute)

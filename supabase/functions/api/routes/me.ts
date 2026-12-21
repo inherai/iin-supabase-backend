@@ -9,7 +9,7 @@ import { CONTENT_ROLES, hasCompanyRole } from '../lib/companyAccess.ts'
 
 const app = new Hono()
 
-async function updateUserVector(userId: string) {
+export async function updateUserVector(userId: string) {
   try {
     const openai = new OpenAI({ apiKey: Deno.env.get("TEST_OPENAI_API_KEY") });
     const supabaseAdmin = createClient(
@@ -82,7 +82,7 @@ async function updateUserVector(userId: string) {
 
 // "Open to work" lives in member_job_seeking (only she reads her row), not on users:
 // added to her profile as job_seeking_status / job_seeking_visibility, as before.
-async function withJobSeeking(supabase: any, userId: string, row: any) {
+export async function withJobSeeking(supabase: any, userId: string, row: any) {
   const { data, error } = await supabase
     .from('member_job_seeking')
     .select('status, visibility')
