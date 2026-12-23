@@ -2254,6 +2254,60 @@ app.put("/jobs/:id", async (c) => {
   return c.json({ ...data, linked_jobs_count: linkedJobsCount });
 });
 
+// ==================== INGESTED JOBS (review queue) ====================
+// Jobs sent by a collecting agent (add_job_ingest_safe.sql) wait as 'pending' until an admin
+// approves them. Runs as the signed-in admin: no service role here (members can read jobs;
+// review_ingested_job() checks is_admin again).
+
+const INGESTED_STATUSES = ["pending", "open", "stale", "closed", "removed"];
+const INGESTED_JOB_COLUMNS =
+  "id, job_id, job_title, company_name, company_id, location, status, source, ingest_board, listing_url, " +
+  "apply_link, apply_email, application_notes, application_deadline, tender_number, experience_min_years, " +
+  "experience_max_years, linkedin_required, workplace_type, employment_type, seniority_level, salary_range, " +
+  "categories, skills, ingest_mode, job_description, job_description_html, created_at, last_seen_at, companies:company_id(id,name,logo)";
+
+app.get("/jobs/ingested", async (c) => {
+  const supabase = c.get("supabase");
+  const status = c.req.query("status") || "pending";
+  if (!INGESTED_STATUSES.includes(status)) return c.json({ error: "Invalid status" }, 400);
+  const page = Math.max(1, parseInt(c.req.query("page") || "1") || 1);
+  const limit = Math.min(50, Math.max(1, parseInt(c.req.query("limit") || "20") || 20));
+  const offset = (page - 1) * limit;
+
+  const [{ data, error, count }, { count: pendingCount }] = await Promise.all([
+    supabase.from("open_position").select(INGESTED_JOB_COLUMNS, { count: "exact" })
+      .not("ingest_source", "is", null).eq("status", status)
+      .order("created_at", { ascending: status === "pending" })
+      .range(offset, offset + limit - 1),
+    supabase.from("open_position").select("id", { count: "exact", head: true })
+      .not("ingest_source", "is", null).eq("status", "pending"),
+  ]);
+  if (error) return c.json({ error: error.message }, 500);
+
+  return c.json({
+    jobs: data || [],
+    pending_count: pendingCount ?? 0,
+    pagination: { page, limit, total: count || 0, totalPages: Math.ceil((count || 0) / limit) },
+  });
+});
+
+app.post("/jobs/ingested/:id/review", async (c) => {
+  const supabase = c.get("supabase");
+  const id = Number(c.req.param("id"));
+  const body = await c.req.json().catch(() => ({}));
+  if (!Number.isSafeInteger(id) || id <= 0) return c.json({ error: "Invalid id" }, 400);
+  if (body.decision !== "approved" && body.decision !== "rejected") {
+    return c.json({ error: "decision must be approved or rejected" }, 400);
+  }
+
+  const { data, error } = await supabase.rpc("review_ingested_job", { p_job_row_id: id, p_decision: body.decision });
+  if (error) {
+    const status = error.code === "42501" ? 403 : error.code === "P0001" ? 404 : 400;
+    return c.json({ error: error.message }, status);
+  }
+  return c.json({ status: data });
+});
+
 // ==================== CONTENT REPORTS ====================
 
 app.get("/reports", async (c) => {

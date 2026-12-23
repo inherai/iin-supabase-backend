@@ -387,3 +387,8 @@ s3_secret_key = "env(S3_SECRET_KEY)"
 enabled = true
 verify_jwt = false
 import_map = "./functions/api/deno.json"
+
+[functions.ingest-jobs]
+enabled = true
+# the collecting agent sends its own token, not a Supabase JWT; ingest_jobs() checks it
+verify_jwt = false

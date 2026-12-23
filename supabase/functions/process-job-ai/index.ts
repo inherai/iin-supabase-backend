@@ -36,7 +36,7 @@ Task:
 3. Format (HTML): Wrap in <h3>, <ul>, <li>, and <p>.
 4. Categorize:
 You MUST return ONLY categories from this EXACT list:
-[Development, QA, Data, Management, Product]
+[Development, DevOps, QA, Data, Cyber, IT, Hardware, UX/UI, Product, Management]
 Rules:
 - Do NOT invent new categories.
 - If no category matches, return [].
@@ -47,6 +47,9 @@ Output Format: Return ONLY a JSON object: {
   "hebrew_html": "...",
   "categories": ["Category1", "Category2"]
 }`
+
+// the job_category enum: a category outside it would make the whole update fail
+const ALLOWED_CATEGORIES = new Set(['Development', 'DevOps', 'QA', 'Data', 'Cyber', 'IT', 'Hardware', 'UX/UI', 'Product', 'Management'])
 
 const delay = (ms: number) => new Promise((res) => setTimeout(res, ms))
 
@@ -110,7 +113,10 @@ async function enrichOne(supabase: any, openaiApiKey: string, job: any): Promise
 
     const { error: updateError } = await supabase
       .from('open_position')
-      .update({ job_description_html: htmlContent, categories: content.categories })
+      .update({
+        job_description_html: htmlContent,
+        categories: (Array.isArray(content.categories) ? content.categories : []).filter((c: unknown) => ALLOWED_CATEGORIES.has(c as string)),
+      })
       .eq('job_id', job.job_id)
     if (updateError) throw updateError
 

@@ -10,7 +10,7 @@ import {
 } from './_matchHelpers.ts'
 
 const app = new Hono()
-const allowedCategories = new Set(['Development', 'QA', 'Data', 'Management', 'Product'])
+const allowedCategories = new Set(['Development', 'DevOps', 'QA', 'Data', 'Cyber', 'IT', 'Hardware', 'UX/UI', 'Product', 'Management'])
 // Always hide LinkedIn-apply jobs that are not associated with a company.
 // Keep jobs with a missing apply link: only URLs matching isLinkedInUrl semantics are excluded.
 const VISIBLE_JOBS_FILTER =

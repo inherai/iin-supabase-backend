@@ -6,7 +6,8 @@ import { cleanText, isHttpsUrl } from './companyPageFields.ts'
 
 export const JOB_REGIONS = ['center', 'sharon', 'north', 'jerusalem', 'south', 'nationwide']
 export const JOB_SCHEDULES = ['Full Time', 'Part Time', 'Internship']
-export const JOB_CATEGORIES = ['Development', 'QA', 'Data', 'Management', 'Product']
+// the job_category enum in the database; keep in step with migrations/add_job_ingest_safe.sql
+export const JOB_CATEGORIES = ['Development', 'DevOps', 'QA', 'Data', 'Cyber', 'IT', 'Hardware', 'UX/UI', 'Product', 'Management']
 export const RESUME_MODES = ['required', 'optional', 'none']
 export const SUBMISSION_STAGES = ['new', 'reviewed', 'contacted', 'rejected', 'hired']
 export const MAX_QUESTIONS = 5
