@@ -11,6 +11,10 @@
 --   4. job_ingest_sources: one row per agent — the SHA-256 of its token (never the token
 --      itself), and whether its jobs are published without review (off by default).
 --   4b. job_ingest_full_boards: the boards whose employer agreed to have its job texts shown.
+--   4c. Intake sessions (2026-12-24): an agent that can't keep a key (e.g. ChatGPT's Dot) signs
+--      in once on duallin.com/job-intake with its source's intake password and gets a session
+--      token kept in its browser. The session can only send jobs for that source — it is not a
+--      duallin account and reads nothing. Unused for 30 days it expires; it can be revoked.
 --   5. ingest_jobs(token, request): the only way an agent writes. It checks the token, every
 --      field, and builds the shown description HERE (escaped) — no HTML from outside is ever
 --      stored. Two modes per job:
@@ -95,9 +99,27 @@ CREATE TABLE IF NOT EXISTS public.job_ingest_sources (
   created_at      timestamptz NOT NULL DEFAULT now(),
   last_request_at timestamptz
 );
+ALTER TABLE public.job_ingest_sources ADD COLUMN IF NOT EXISTS password_hash text;   -- hex SHA-256 of the intake password (a long random one)
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'job_ingest_sources_password_hash_check') THEN
+    ALTER TABLE public.job_ingest_sources ADD CONSTRAINT job_ingest_sources_password_hash_check CHECK (password_hash ~ '^[0-9a-f]{64}$');
+  END IF;
+END $$;
 ALTER TABLE public.job_ingest_sources ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.job_ingest_sources FROM anon, authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.job_ingest_sources TO service_role;
+
+-- Intake sessions: what a sign-in on /job-intake returns (the token itself only goes to the browser)
+CREATE TABLE IF NOT EXISTS public.job_ingest_sessions (
+  token_hash   text        PRIMARY KEY CHECK (token_hash ~ '^[0-9a-f]{64}$'),
+  source       text        NOT NULL REFERENCES public.job_ingest_sources(source) ON DELETE CASCADE,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  last_used_at timestamptz NOT NULL DEFAULT now(),
+  revoked_at   timestamptz
+);
+ALTER TABLE public.job_ingest_sessions ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.job_ingest_sessions FROM anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.job_ingest_sessions TO service_role;
 
 -- Boards whose employer agreed in writing to have its job texts shown (mode 'full'). Added by
 -- hand in the SQL Editor when an agreement arrives; every other board is facts-only.
@@ -425,9 +447,17 @@ BEGIN
   END IF;
   v_source := p_request ->> 'source';
   SELECT * INTO v_src FROM job_ingest_sources WHERE source = v_source AND active;
-  IF NOT FOUND OR p_token IS NULL OR length(p_token) < 32
-     OR v_src.token_hash <> encode(sha256(convert_to(p_token, 'UTF8')), 'hex') THEN
+  IF NOT FOUND OR p_token IS NULL OR length(p_token) < 32 THEN
     RAISE EXCEPTION 'unauthorized' USING ERRCODE = '28000';
+  END IF;
+  -- the source's own key, or a live intake session of that source (used in the last 30 days)
+  IF v_src.token_hash <> encode(sha256(convert_to(p_token, 'UTF8')), 'hex') THEN
+    UPDATE job_ingest_sessions SET last_used_at = v_now
+    WHERE token_hash = encode(sha256(convert_to(p_token, 'UTF8')), 'hex')
+      AND source = v_source AND revoked_at IS NULL AND last_used_at > v_now - interval '30 days';
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'unauthorized' USING ERRCODE = '28000';
+    END IF;
   END IF;
 
   -- ===== the request's shape =====
@@ -762,6 +792,46 @@ REVOKE ALL ON FUNCTION public.ingest_jobs(text, jsonb) FROM PUBLIC, authenticate
 GRANT EXECUTE ON FUNCTION public.ingest_jobs(text, jsonb) TO anon, service_role;
 
 -- ------------------------------------------------------------
+-- 7b. Intake sessions — sign in on /job-intake with the source's intake password
+-- ------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.job_intake_login(p_source text, p_password text)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_token text;
+BEGIN
+  IF p_password IS NULL OR length(p_password) < 20
+     OR NOT EXISTS (SELECT 1 FROM job_ingest_sources
+                    WHERE source = p_source AND active AND password_hash IS NOT NULL
+                      AND password_hash = encode(sha256(convert_to(p_password, 'UTF8')), 'hex')) THEN
+    PERFORM pg_sleep(1);   -- slows guessing; the password is long and random anyway
+    RAISE EXCEPTION 'unauthorized' USING ERRCODE = '28000';
+  END IF;
+  -- two random UUIDs: 244 random bits
+  v_token := replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '');
+  INSERT INTO job_ingest_sessions (token_hash, source) VALUES (encode(sha256(convert_to(v_token, 'UTF8')), 'hex'), p_source);
+  RETURN jsonb_build_object('source', p_source, 'token', v_token);
+END;
+$$;
+REVOKE ALL ON FUNCTION public.job_intake_login(text, text) FROM PUBLIC, authenticated;
+GRANT EXECUTE ON FUNCTION public.job_intake_login(text, text) TO anon, service_role;
+
+CREATE OR REPLACE FUNCTION public.job_intake_logout(p_token text)
+RETURNS void
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  UPDATE job_ingest_sessions SET revoked_at = now()
+  WHERE token_hash = encode(sha256(convert_to(coalesce(p_token, ''), 'UTF8')), 'hex') AND revoked_at IS NULL
+$$;
+REVOKE ALL ON FUNCTION public.job_intake_logout(text) FROM PUBLIC, authenticated;
+GRANT EXECUTE ON FUNCTION public.job_intake_logout(text) TO anon, service_role;
+
+-- ------------------------------------------------------------
 -- 8. Review — a Duallin admin, in her own session
 -- ------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.review_ingested_job(p_job_row_id bigint, p_decision text)
@@ -821,6 +891,7 @@ DECLARE
   v_admin uuid := gen_random_uuid();
   v_job_f jsonb;
   v_job_g jsonb;
+  v_session jsonb;
   v_f bigint;
   v_g bigint;
 BEGIN
@@ -976,6 +1047,48 @@ BEGIN
     EXCEPTION WHEN insufficient_privilege THEN NULL;
     END;
     RESET ROLE;
+
+    -- intake sessions: sign in with the password, send with the session, sign out
+    UPDATE job_ingest_sources SET password_hash = encode(sha256(convert_to('selfcheck-password-7f3a-long-enough', 'UTF8')), 'hex')
+    WHERE source = 'selfcheck-7f3a';
+    INSERT INTO job_ingest_sources (source, token_hash) VALUES ('selfcheck-other-7f3a', repeat('0', 64));
+    PERFORM set_config('request.jwt.claims', '{"role":"anon"}', true);
+    SET LOCAL ROLE anon;
+    BEGIN
+      PERFORM public.job_intake_login('selfcheck-7f3a', 'wrong-password-but-long-enough');
+      v_problems := v_problems || ' a wrong intake password was accepted;';
+    EXCEPTION WHEN SQLSTATE '28000' THEN NULL;
+    END;
+    v_session := public.job_intake_login('selfcheck-7f3a', 'selfcheck-password-7f3a-long-enough');
+    v_res := public.ingest_jobs(v_session ->> 'token', jsonb_build_object('source', 'selfcheck-7f3a', 'run_id', 's1', 'jobs', jsonb_build_array(v_job_f)));
+    IF (v_res ->> 'updated')::int <> 1 THEN v_problems := v_problems || ' an intake session could not send jobs;'; END IF;
+    BEGIN
+      PERFORM public.ingest_jobs(v_session ->> 'token', jsonb_build_object('source', 'selfcheck-other-7f3a', 'run_id', 's1', 'jobs', '[]'::jsonb));
+      v_problems := v_problems || ' an intake session could send for another source;';
+    EXCEPTION WHEN SQLSTATE '28000' THEN NULL;
+    END;
+    BEGIN
+      PERFORM 1 FROM job_ingest_sessions LIMIT 1;
+      v_problems := v_problems || ' signed-out visitors can read intake sessions;';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    PERFORM public.job_intake_logout(v_session ->> 'token');
+    BEGIN
+      PERFORM public.ingest_jobs(v_session ->> 'token', jsonb_build_object('source', 'selfcheck-7f3a', 'run_id', 's2', 'jobs', '[]'::jsonb));
+      v_problems := v_problems || ' a signed-out intake session still works;';
+    EXCEPTION WHEN SQLSTATE '28000' THEN NULL;
+    END;
+    RESET ROLE;
+    -- a session unused for over 30 days has expired
+    v_session := public.job_intake_login('selfcheck-7f3a', 'selfcheck-password-7f3a-long-enough');
+    UPDATE job_ingest_sessions SET last_used_at = now() - interval '31 days'
+    WHERE token_hash = encode(sha256(convert_to(v_session ->> 'token', 'UTF8')), 'hex');
+    BEGIN
+      PERFORM public.ingest_jobs(v_session ->> 'token', jsonb_build_object('source', 'selfcheck-7f3a', 'run_id', 's3', 'jobs', '[]'::jsonb));
+      v_problems := v_problems || ' an expired intake session still works;';
+    EXCEPTION WHEN SQLSTATE '28000' THEN NULL;
+    END;
+    PERFORM set_config('request.jwt.claims', '', true);
 
     RAISE EXCEPTION USING ERRCODE = 'P0002', MESSAGE = 'undo the test rows';
   EXCEPTION

@@ -14,6 +14,8 @@
 BEGIN;
 
 DROP FUNCTION IF EXISTS public.review_ingested_job(bigint, text);
+DROP FUNCTION IF EXISTS public.job_intake_logout(text);
+DROP FUNCTION IF EXISTS public.job_intake_login(text, text);
 DROP FUNCTION IF EXISTS public.ingest_jobs(text, jsonb);
 DROP FUNCTION IF EXISTS public.job_ingest_facts_html(text, text, text, text, text, text, text, smallint, smallint, text[], date, text, text);
 DROP FUNCTION IF EXISTS public.job_ingest_html(jsonb);
@@ -28,6 +30,7 @@ DROP FUNCTION IF EXISTS public.job_ingest_plain(jsonb);
 
 DROP TABLE IF EXISTS public.job_ingest_reviews;
 DROP TABLE IF EXISTS public.job_ingest_full_boards;
+DROP TABLE IF EXISTS public.job_ingest_sessions;
 DROP TABLE IF EXISTS public.job_ingest_sources;
 
 DELETE FROM public.open_position WHERE ingest_source IS NOT NULL;
