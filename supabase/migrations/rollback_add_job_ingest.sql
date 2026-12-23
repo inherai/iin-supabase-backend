@@ -19,6 +19,7 @@ DROP FUNCTION IF EXISTS public.job_intake_login(text, text);
 DROP FUNCTION IF EXISTS public.ingest_jobs(text, jsonb);
 DROP FUNCTION IF EXISTS public.job_ingest_facts_html(text, text, text, text, text, text, text, smallint, smallint, text[], date, text, text);
 DROP FUNCTION IF EXISTS public.job_ingest_html(jsonb);
+DROP FUNCTION IF EXISTS public.job_ingest_region(text);
 DROP FUNCTION IF EXISTS public.job_ingest_section(jsonb, text);
 DROP FUNCTION IF EXISTS public.job_ingest_years(jsonb);
 DROP FUNCTION IF EXISTS public.job_ingest_date(jsonb);

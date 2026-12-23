@@ -11,6 +11,9 @@
 --   4. job_ingest_sources: one row per agent — the SHA-256 of its token (never the token
 --      itself), and whether its jobs are published without review (off by default).
 --   4b. job_ingest_full_boards: the boards whose employer agreed to have its job texts shown.
+--   4d. Region (2026-12-24): an ingested job gets the board's region filter value
+--      (location_region) from the place the agent wrote — about 100 tech locations, Hebrew and
+--      English; a remote job is nationwide; an unknown place stays without a region.
 --   4c. Intake sessions (2026-12-24): an agent that can't keep a key (e.g. ChatGPT's Dot) signs
 --      in once on duallin.com/job-intake with its source's intake password and gets a session
 --      token kept in its browser. The session can only send jobs for that source — it is not a
@@ -290,6 +293,84 @@ AS $$
   WHERE jsonb_typeof(p_processed) = 'object'
 $$;
 
+-- The board's region filter value for a place as an agent writes it ("Tel Aviv-Yafo",
+-- "Jerusalem (Talpiyot)", "בני ברק", "Jerusalem / Tel Aviv"): the first part of it that is a known
+-- tech location. NULL when none is known — the job is still shown, just not under a region.
+CREATE OR REPLACE FUNCTION public.job_ingest_region(p_location text)
+RETURNS text
+LANGUAGE sql
+IMMUTABLE
+AS $$
+  WITH parts AS (
+    -- lower case, no quote marks, hyphens as spaces; split where several places are listed
+    SELECT part, ord
+    FROM regexp_split_to_table(
+           regexp_replace(regexp_replace(lower(coalesce(p_location, '')), '[''’`"״׳]', '', 'g'), '[-_–]', ' ', 'g'),
+           '\s*(/|\||;|,|\yor\y|\sאו\s|\+)\s*') WITH ORDINALITY t(part, ord)
+  ),
+  places(name, region) AS (VALUES
+    -- remote
+    ('remote', 'nationwide'), ('work from home', 'nationwide'), ('wfh', 'nationwide'), ('anywhere in israel', 'nationwide'),
+    ('מרחוק', 'nationwide'), ('עבודה מהבית', 'nationwide'), ('כל הארץ', 'nationwide'),
+    -- Jerusalem area
+    ('jerusalem', 'jerusalem'), ('har hotzvim', 'jerusalem'), ('talpiot', 'jerusalem'), ('talpiyot', 'jerusalem'),
+    ('malha', 'jerusalem'), ('givat shaul', 'jerusalem'), ('beit shemesh', 'jerusalem'), ('bet shemesh', 'jerusalem'),
+    ('modiin illit', 'jerusalem'), ('modiin ilit', 'jerusalem'), ('beitar illit', 'jerusalem'), ('betar illit', 'jerusalem'),
+    ('mevaseret zion', 'jerusalem'), ('mevaseret', 'jerusalem'), ('maale adumim', 'jerusalem'), ('mishor adumim', 'jerusalem'),
+    ('ירושלים', 'jerusalem'), ('הר חוצבים', 'jerusalem'), ('תלפיות', 'jerusalem'), ('מלחה', 'jerusalem'), ('גבעת שאול', 'jerusalem'),
+    ('בית שמש', 'jerusalem'), ('מודיעין עילית', 'jerusalem'), ('ביתר עילית', 'jerusalem'), ('מבשרת ציון', 'jerusalem'),
+    ('מבשרת', 'jerusalem'), ('מעלה אדומים', 'jerusalem'), ('מישור אדומים', 'jerusalem'),
+    -- center
+    ('tel aviv', 'center'), ('jaffa', 'center'), ('yafo', 'center'), ('ramat gan', 'center'), ('givatayim', 'center'),
+    ('bnei brak', 'center'), ('bnei barak', 'center'), ('bene beraq', 'center'), ('petah tikva', 'center'), ('petach tikva', 'center'),
+    ('petah tiqva', 'center'), ('rosh haayin', 'center'), ('rosh ha ayin', 'center'), ('holon', 'center'), ('bat yam', 'center'),
+    ('rishon lezion', 'center'), ('rishon letsiyon', 'center'), ('rehovot', 'center'), ('ness ziona', 'center'), ('nes ziona', 'center'),
+    ('lod', 'center'), ('ramla', 'center'), ('yehud', 'center'), ('or yehuda', 'center'), ('airport city', 'center'),
+    ('kiryat ono', 'center'), ('givat shmuel', 'center'), ('ganei tikva', 'center'), ('modiin', 'center'), ('shoham', 'center'),
+    ('elad', 'center'), ('yavne', 'center'), ('gedera', 'center'), ('kfar qasim', 'center'), ('kafr qasim', 'center'),
+    ('azrieli', 'center'), ('toha', 'center'), ('ramat hahayal', 'center'), ('ramat hachayal', 'center'),
+    ('תל אביב', 'center'), ('יפו', 'center'), ('רמת גן', 'center'), ('גבעתיים', 'center'), ('בני ברק', 'center'),
+    ('פתח תקווה', 'center'), ('פתח תקוה', 'center'), ('ראש העין', 'center'), ('חולון', 'center'), ('בת ים', 'center'),
+    ('ראשון לציון', 'center'), ('רחובות', 'center'), ('נס ציונה', 'center'), ('לוד', 'center'), ('רמלה', 'center'),
+    ('יהוד', 'center'), ('אור יהודה', 'center'), ('איירפורט סיטי', 'center'), ('קריית אונו', 'center'), ('קרית אונו', 'center'),
+    ('גבעת שמואל', 'center'), ('גני תקווה', 'center'), ('מודיעין', 'center'), ('שוהם', 'center'), ('אלעד', 'center'),
+    ('יבנה', 'center'), ('גדרה', 'center'), ('כפר קאסם', 'center'), ('רמת החייל', 'center'),
+    -- Sharon
+    ('herzliya', 'sharon'), ('herzlia', 'sharon'), ('raanana', 'sharon'), ('kfar saba', 'sharon'), ('kfar sava', 'sharon'),
+    ('hod hasharon', 'sharon'), ('ramat hasharon', 'sharon'), ('netanya', 'sharon'), ('even yehuda', 'sharon'),
+    ('kadima', 'sharon'), ('tzur yigal', 'sharon'), ('kochav yair', 'sharon'), ('hadera', 'sharon'), ('caesarea', 'sharon'),
+    ('or akiva', 'sharon'), ('pardes hanna', 'sharon'), ('kfar yona', 'sharon'), ('tayibe', 'sharon'),
+    ('הרצליה', 'sharon'), ('רעננה', 'sharon'), ('כפר סבא', 'sharon'), ('הוד השרון', 'sharon'), ('רמת השרון', 'sharon'),
+    ('נתניה', 'sharon'), ('אבן יהודה', 'sharon'), ('קדימה', 'sharon'), ('צור יגאל', 'sharon'), ('כוכב יאיר', 'sharon'),
+    ('חדרה', 'sharon'), ('קיסריה', 'sharon'), ('אור עקיבא', 'sharon'), ('פרדס חנה', 'sharon'), ('כפר יונה', 'sharon'), ('טייבה', 'sharon'),
+    -- north
+    ('haifa', 'north'), ('matam', 'north'), ('yokneam', 'north'), ('yoqneam', 'north'), ('nesher', 'north'), ('tirat carmel', 'north'),
+    ('kiryat ata', 'north'), ('kiryat bialik', 'north'), ('kiryat motzkin', 'north'), ('kiryat yam', 'north'), ('krayot', 'north'),
+    ('nazareth', 'north'), ('nof hagalil', 'north'), ('karmiel', 'north'), ('afula', 'north'), ('tiberias', 'north'),
+    ('safed', 'north'), ('tzfat', 'north'), ('kiryat shmona', 'north'), ('migdal haemek', 'north'), ('tefen', 'north'),
+    ('misgav', 'north'), ('zichron yaakov', 'north'), ('acre', 'north'), ('akko', 'north'), ('nahariya', 'north'), ('maalot', 'north'),
+    ('חיפה', 'north'), ('מתם', 'north'), ('יקנעם', 'north'), ('נשר', 'north'), ('טירת כרמל', 'north'), ('קריית אתא', 'north'),
+    ('קריית ביאליק', 'north'), ('קריית מוצקין', 'north'), ('קריית ים', 'north'), ('הקריות', 'north'), ('נצרת', 'north'),
+    ('נוף הגליל', 'north'), ('כרמיאל', 'north'), ('עפולה', 'north'), ('טבריה', 'north'), ('צפת', 'north'), ('קריית שמונה', 'north'),
+    ('מגדל העמק', 'north'), ('תפן', 'north'), ('משגב', 'north'), ('זכרון יעקב', 'north'), ('עכו', 'north'), ('נהריה', 'north'), ('מעלות', 'north'),
+    -- south
+    ('beer sheva', 'south'), ('beersheba', 'south'), ('beer sheba', 'south'), ('gav yam', 'south'), ('omer', 'south'),
+    ('kiryat gat', 'south'), ('ashdod', 'south'), ('ashkelon', 'south'), ('sderot', 'south'), ('netivot', 'south'),
+    ('ofakim', 'south'), ('dimona', 'south'), ('arad', 'south'), ('yeruham', 'south'), ('eilat', 'south'),
+    ('באר שבע', 'south'), ('גב ים', 'south'), ('עומר', 'south'), ('קריית גת', 'south'), ('קרית גת', 'south'), ('אשדוד', 'south'),
+    ('אשקלון', 'south'), ('שדרות', 'south'), ('נתיבות', 'south'), ('אופקים', 'south'), ('דימונה', 'south'), ('ערד', 'south'),
+    ('ירוחם', 'south'), ('אילת', 'south')
+  )
+  -- whole words only (a Hebrew name may carry a one-letter prefix: "בירושלים"); within a part the
+  -- longest name wins ("modiin illit" before "modiin")
+  SELECT pl.region
+  FROM parts pa
+  JOIN places pl ON pa.part ~ ('(^|[^a-zא-ת])' || CASE WHEN pl.name ~ '[א-ת]' THEN '[ובלמהש]?' ELSE '' END
+                               || pl.name || '($|[^a-zא-ת])')
+  ORDER BY pa.ord, length(pl.name) DESC
+  LIMIT 1
+$$;
+
 -- A facts-only job → the shown description: what the job is, in both languages, from its
 -- facts alone, and a link to the original listing for the full text.
 CREATE OR REPLACE FUNCTION public.job_ingest_facts_html(
@@ -426,6 +507,7 @@ DECLARE
   v_html text;
   v_cats public.job_category[];
   v_cat_src jsonb;
+  v_region text;
   v_mode text;
   v_store jsonb;
   v_skills text[];
@@ -585,6 +667,9 @@ BEGIN
       END IF;
 
       -- seniority_level keeps the board's existing vocabulary (labels, or years as a number)
+      -- the board's region filter: a remote job is nationwide, otherwise by the place
+      v_region := CASE WHEN v_workplace = 'remote' THEN 'nationwide' ELSE public.job_ingest_region(v_location) END;
+
       v_seniority := CASE v_job ->> 'seniority'
         WHEN 'intern' THEN 'Internship' WHEN 'junior' THEN 'Junior' WHEN 'mid' THEN 'Mid'
         WHEN 'senior' THEN 'Senior' WHEN 'lead' THEN 'Senior' WHEN 'manager' THEN 'Management' END;
@@ -683,7 +768,7 @@ BEGIN
           original_source_json, created_at, status,
           ingest_source, ingest_board, ingest_external_id, ingest_run_id, last_seen_at, listing_url,
           workplace_type, experience_min_years, experience_max_years, linkedin_required, tender_number,
-          apply_email, application_deadline, application_notes, skills, ingest_mode)
+          apply_email, application_deadline, application_notes, skills, ingest_mode, location_region)
         VALUES (
           (800000000000000 + nextval('public.job_ingest_job_id_seq'))::text, v_title, v_company, v_company_id,
           coalesce(v_location, ''), coalesce(v_apply_url, 'mailto:' || v_apply_email), v_employment, v_schedule,
@@ -692,7 +777,7 @@ BEGIN
           v_store, v_now, CASE WHEN v_src.auto_publish THEN 'open' ELSE 'pending' END,
           v_source, v_board, v_ext, v_run, v_now, v_listing_url,
           v_workplace, v_exp_min, v_exp_max, v_linkedin, v_tender,
-          v_apply_email, v_deadline, v_notes, v_skills, v_mode)
+          v_apply_email, v_deadline, v_notes, v_skills, v_mode, v_region)
         RETURNING id INTO v_new_id;
 
         IF v_new_id IS NULL THEN
@@ -718,6 +803,7 @@ BEGIN
           job_title = v_title,
           company_name = CASE WHEN company_id IS NULL THEN v_company ELSE company_name END,
           location = coalesce(v_location, location),
+          location_region = coalesce(v_region, location_region),
           apply_link = coalesce(v_apply_url, 'mailto:' || v_apply_email),
           employment_type = coalesce(v_employment, employment_type),
           work_schedule = coalesce(v_schedule, work_schedule),
@@ -790,6 +876,12 @@ END;
 $$;
 REVOKE ALL ON FUNCTION public.ingest_jobs(text, jsonb) FROM PUBLIC, authenticated;
 GRANT EXECUTE ON FUNCTION public.ingest_jobs(text, jsonb) TO anon, service_role;
+
+-- jobs ingested before regions existed get theirs now (only ingested jobs, only where missing)
+UPDATE public.open_position
+SET location_region = CASE WHEN workplace_type = 'remote' THEN 'nationwide' ELSE public.job_ingest_region(location) END
+WHERE ingest_source IS NOT NULL AND location_region IS NULL
+  AND (workplace_type = 'remote' OR public.job_ingest_region(location) IS NOT NULL);
 
 -- ------------------------------------------------------------
 -- 7b. Intake sessions — sign in on /job-intake with the source's intake password
@@ -1047,6 +1139,27 @@ BEGIN
     EXCEPTION WHEN insufficient_privilege THEN NULL;
     END;
     RESET ROLE;
+
+    -- regions from the place an agent writes
+    IF public.job_ingest_region('Tel Aviv-Yafo') IS DISTINCT FROM 'center'
+       OR public.job_ingest_region('Jerusalem (Talpiyot)') IS DISTINCT FROM 'jerusalem'
+       OR public.job_ingest_region('Jerusalem / Tel Aviv') IS DISTINCT FROM 'jerusalem'
+       OR public.job_ingest_region('Modiin Illit') IS DISTINCT FROM 'jerusalem'
+       OR public.job_ingest_region('Modi''in') IS DISTINCT FROM 'center'
+       OR public.job_ingest_region('בבני ברק') IS DISTINCT FROM 'center'
+       OR public.job_ingest_region('Be''er Sheva') IS DISTINCT FROM 'south'
+       OR public.job_ingest_region('Herzliya Pituach, Israel') IS DISTINCT FROM 'sharon'
+       OR public.job_ingest_region('Yokneam Illit') IS DISTINCT FROM 'north'
+       OR public.job_ingest_region('Tel Aviv District') IS DISTINCT FROM 'center'
+       OR public.job_ingest_region('Remote (Israel)') IS DISTINCT FROM 'nationwide'
+       OR public.job_ingest_region('Lodz, Poland') IS NOT NULL
+       OR public.job_ingest_region('Israel') IS NOT NULL
+       OR public.job_ingest_region(NULL) IS NOT NULL THEN
+      v_problems := v_problems || ' a place was given the wrong region;';
+    END IF;
+    IF (SELECT location_region FROM open_position WHERE id = v_f) IS DISTINCT FROM 'jerusalem' THEN
+      v_problems := v_problems || ' an ingested job did not get its region;';
+    END IF;
 
     -- intake sessions: sign in with the password, send with the session, sign out
     UPDATE job_ingest_sources SET password_hash = encode(sha256(convert_to('selfcheck-password-7f3a-long-enough', 'UTF8')), 'hex')
