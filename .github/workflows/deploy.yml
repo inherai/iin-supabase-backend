@@ -44,6 +44,13 @@ jobs:
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
 
+      # Called by the collecting agent with its own token (not a Supabase JWT); ingest_jobs() in the
+      # database checks the token, so no JWT check here.
+      - name: Deploy ingest-jobs function
+        run: supabase functions deploy ingest-jobs --no-verify-jwt --project-ref ${{ secrets.SUPABASE_PROJECT_ID }}
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+
       - name: Deploy import-linkedin-jobs function
         run: supabase functions deploy import-linkedin-jobs --project-ref ${{ secrets.SUPABASE_PROJECT_ID }}
         env:
