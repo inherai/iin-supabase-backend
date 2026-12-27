@@ -4,6 +4,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import OpenAI from "https://esm.sh/openai@4";
 import { CONTENT_ROLES, checkActAsCompany, hasCompanyRole } from '../lib/companyAccess.ts'
 import { fetchAcceptedConnectionIds } from './_connectionIds.ts'
+import { POST_EMBEDDING_PARAMS } from '../lib/openaiModels.ts'
 
 const app = new Hono()
 
@@ -92,6 +93,17 @@ function stripHtml(html: string): string {
     .trim();
 }
 
+// The text a post's search vector is built from: subject, message and its comments
+function postVectorText(post: any): string {
+  const subject = post.subject || "";
+  const message = stripHtml(post.message || "");
+  const commentsText = (post.comments ?? [])
+    .map((c: any) => stripHtml(c.message || ""))
+    .join("\n");
+
+  return `Subject: ${subject}\nMessage: ${message}\nComments:\n${commentsText}`.trim().slice(0, 8000);
+}
+
 async function updatePostVector(postId: any) {
   try {
     const openai = new OpenAI({ apiKey: Deno.env.get("TEST_OPENAI_API_KEY") });
@@ -108,17 +120,9 @@ async function updatePostVector(postId: any) {
 
     if (error || !post) return;
 
-    const subject = post.subject || "";
-    const message = stripHtml(post.message || "");
-    const commentsText = (post.comments ?? [])
-      .map((c: any) => stripHtml(c.message || ""))
-      .join("\n");
-
-    const fullText = `Subject: ${subject}\nMessage: ${message}\nComments:\n${commentsText}`.trim();
-
     const embRes = await openai.embeddings.create({
-      model: "text-embedding-3-small",
-      input: fullText.slice(0, 8000),
+      ...POST_EMBEDDING_PARAMS,
+      input: postVectorText(post),
     });
 
     await supabaseAdmin.from("vectors").upsert({
@@ -1832,10 +1836,12 @@ app.get('/new-count', async (c) => {
 })
 
 // ====================================================================
-// ADMIN: BACKFILL VECTORS FOR HTML POSTS
+// ADMIN: RE-EMBED ALL POST SEARCH VECTORS (one-off, after a model change)
 // ====================================================================
 
-app.post('/admin/backfill-vectors', async (c) => {
+// Re-embeds every post with POST_EMBEDDING_PARAMS — run once after changing the model.
+// Pages by post id: call again with ?after=<next> until next is null.
+app.post('/admin/reembed-vectors', async (c) => {
   const user = c.get('user')
   if (!user?.app_metadata?.is_admin) return c.json({ error: 'Forbidden' }, 403)
 
@@ -1843,22 +1849,39 @@ app.post('/admin/backfill-vectors', async (c) => {
     Deno.env.get('SUPABASE_URL')!,
     Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
   )
+  const openai = new OpenAI({ apiKey: Deno.env.get("TEST_OPENAI_API_KEY") })
 
-  const { data: posts, error } = await supabaseAdmin
-    .from('posts')
-    .select('id')
-    .like('message', '%<%>%')
-    .not('post_type', 'is', null)
+  const BATCH = 25
+  const BATCHES_PER_CALL = 8
+  let after = c.req.query('after') || ''
+  let updated = 0
 
-  if (error) return c.json({ error: error.message }, 500)
+  for (let i = 0; i < BATCHES_PER_CALL; i++) {
+    let query = supabaseAdmin
+      .from('posts')
+      .select('id, subject, message, comments (message)')
+      .not('post_type', 'is', null)
+      .order('id', { ascending: true })
+      .limit(BATCH)
+    if (after) query = query.gt('id', after)
+    const { data: posts, error } = await query
+    if (error) return c.json({ error: error.message, next: after || null, updated }, 500)
+    if (!posts?.length) return c.json({ success: true, next: null, updated })
 
-  const ids = (posts || []).map((p: any) => p.id)
+    const embRes = await openai.embeddings.create({
+      ...POST_EMBEDDING_PARAMS,
+      input: posts.map(postVectorText),
+    })
+    const rows = posts.map((p: any, idx: number) => ({ postid: p.id, vector: embRes.data[idx].embedding }))
+    const { error: upsertError } = await supabaseAdmin.from('vectors').upsert(rows, { onConflict: 'postid' })
+    if (upsertError) return c.json({ error: upsertError.message, next: after || null, updated }, 500)
 
-  for (const id of ids) {
-    await updatePostVector(id)
+    updated += rows.length
+    after = String(posts[posts.length - 1].id)
+    if (posts.length < BATCH) return c.json({ success: true, next: null, updated })
   }
 
-  return c.json({ success: true, updated: ids.length })
+  return c.json({ success: true, next: after, updated })
 })
 
 // ====================================================================

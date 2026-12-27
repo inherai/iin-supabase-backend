@@ -13,5 +13,13 @@ export const CHAT_MODEL = 'gpt-6-luna'
  */
 export const CHAT_PARAMS = { model: CHAT_MODEL, reasoning_effort: 'none' as any }
 
+/**
+ * Post search vectors (`vectors` table, vector(1536)). The post vector and the search query
+ * must come from the same model: changing it means re-embedding every post
+ * (POST /api/posts/admin/reembed-vectors). The large model reads Hebrew much better than
+ * text-embedding-3-small; `dimensions` keeps it in the existing 1536 column.
+ */
+export const POST_EMBEDDING_PARAMS = { model: 'text-embedding-3-large', dimensions: 1536 }
+
 /** Chat Completions model that searches the web (admin: a company's details from the web). */
 export const WEB_SEARCH_MODEL = 'gpt-5-search-api'
