@@ -1836,55 +1836,6 @@ app.get('/new-count', async (c) => {
 })
 
 // ====================================================================
-// ADMIN: RE-EMBED ALL POST SEARCH VECTORS (one-off, after a model change)
-// ====================================================================
-
-// Re-embeds every post with POST_EMBEDDING_PARAMS — run once after changing the model.
-// Pages by post id: call again with ?after=<next> until next is null.
-app.post('/admin/reembed-vectors', async (c) => {
-  const user = c.get('user')
-  if (!user?.app_metadata?.is_admin) return c.json({ error: 'Forbidden' }, 403)
-
-  const supabaseAdmin = createClient(
-    Deno.env.get('SUPABASE_URL')!,
-    Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
-  )
-  const openai = new OpenAI({ apiKey: Deno.env.get("TEST_OPENAI_API_KEY") })
-
-  const BATCH = 25
-  const BATCHES_PER_CALL = 8
-  let after = c.req.query('after') || ''
-  let updated = 0
-
-  for (let i = 0; i < BATCHES_PER_CALL; i++) {
-    let query = supabaseAdmin
-      .from('posts')
-      .select('id, subject, message, comments (message)')
-      .not('post_type', 'is', null)
-      .order('id', { ascending: true })
-      .limit(BATCH)
-    if (after) query = query.gt('id', after)
-    const { data: posts, error } = await query
-    if (error) return c.json({ error: error.message, next: after || null, updated }, 500)
-    if (!posts?.length) return c.json({ success: true, next: null, updated })
-
-    const embRes = await openai.embeddings.create({
-      ...POST_EMBEDDING_PARAMS,
-      input: posts.map(postVectorText),
-    })
-    const rows = posts.map((p: any, idx: number) => ({ postid: p.id, vector: embRes.data[idx].embedding }))
-    const { error: upsertError } = await supabaseAdmin.from('vectors').upsert(rows, { onConflict: 'postid' })
-    if (upsertError) return c.json({ error: upsertError.message, next: after || null, updated }, 500)
-
-    updated += rows.length
-    after = String(posts[posts.length - 1].id)
-    if (posts.length < BATCH) return c.json({ success: true, next: null, updated })
-  }
-
-  return c.json({ success: true, next: after, updated })
-})
-
-// ====================================================================
 // SCHEDULED POSTS — GET / PUT / DELETE (must be before /:id)
 // ====================================================================
 
